@@ -1,86 +1,85 @@
 """
 metrics.py
-Step 1: Data saaf karna (cleaning)
-Step 2: KPI aur naye metrics banana
+Data cleaning and metric/KPI calculation for the
+System Capacity & Care Load Analytics project (UAC Program).
 """
-import pandas as pd
 import numpy as np
+import pandas as pd
 
-# Column ke chhote aur aasan naam
+# Short, consistent column names
 COLS = ["date", "apprehended", "cbp_custody", "transferred", "hhs_care", "discharged"]
 
 
 def load_and_clean(path):
-    """CSV padho, saaf karo, aur roz ka poora calendar banao."""
+    """Read the CSV, clean it, and build a complete daily calendar."""
     df = pd.read_csv(path)
     df.columns = COLS
 
-    # 1. Bilkul khaali rows hatao (file mein 450 aisi rows hain)
+    # 1. Remove completely empty rows
     df = df.dropna(how="all")
 
-    # 2. Date ko asli date format mein badlo
+    # 2. Convert Date to a proper datetime
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df.dropna(subset=["date"])
 
-    # 3. "2,484" jaise text ko number 2484 banao
+    # 3. Convert text such as "2,484" to the number 2484
     df["hhs_care"] = pd.to_numeric(
         df["hhs_care"].astype(str).str.replace(",", ""), errors="coerce"
     )
 
-    # 4. Purani date pehle, duplicate date hatao
+    # 4. Sort oldest to newest and drop duplicate dates
     df = df.sort_values("date").drop_duplicates("date").set_index("date")
 
-    # 5. Har din ki ek row (complete daily index)
-    #    Jis din report nahi aayi, wahan khaali (NaN) rahega - zero nahi
+    # 5. Create a complete daily index. Days with no report stay empty (NaN), not zero.
     full = pd.date_range(df.index.min(), df.index.max(), freq="D")
     df = df.reindex(full)
     df.index.name = "date"
     df["is_reported"] = df["cbp_custody"].notna()
 
-    # 6. Logic check (PDF ke rules) - galti ho to flag lagao, delete mat karo
+    # 6. Logical validation: flag suspicious rows, never delete them
     df["flag_transfer_gt_custody"] = df["transferred"] > df["cbp_custody"]
     df["flag_discharge_gt_hhs"] = df["discharged"] > df["hhs_care"]
     return df
 
 
 def add_metrics(df):
-    """Sirf report wale dinon par naye metrics banao."""
+    """Compute derived metrics on reported days only."""
     rep = df[df["is_reported"]].copy()
 
-    # Total System Load = CBP + HHS
+    # Total System Load = CBP custody + HHS care
     rep["total_load"] = rep["cbp_custody"] + rep["hhs_care"]
 
-    # Net Daily Intake = HHS mein aaye - HHS se gaye
+    # Net Daily Intake = transfers into HHS - discharges from HHS
     rep["net_intake"] = rep["transferred"] - rep["discharged"]
 
-    # Care Load Growth Rate = pichli report se kitne % badla
+    # Care Load Growth Rate = % change from the previous report
     rep["growth_rate_pct"] = rep["total_load"].pct_change() * 100
 
-    # Rolling averages ("7D" = pichle 7 calendar din ki reports)
+    # Rolling averages over calendar windows (7 and 14 days)
     rep["load_7d_avg"] = rep["total_load"].rolling("7D").mean()
     rep["load_14d_avg"] = rep["total_load"].rolling("14D").mean()
     rep["net_intake_7d_avg"] = rep["net_intake"].rolling("7D").mean()
     rep["net_intake_14d_avg"] = rep["net_intake"].rolling("14D").mean()
 
-    # Volatility = growth rate kitna upar-neeche hota hai (14 din)
+    # Volatility = variability of the growth rate over 14 days
     rep["volatility_14d"] = rep["growth_rate_pct"].rolling("14D").std()
 
-    # Backlog = pichle 14 din mein kitne % din net intake positive tha
+    # Backlog = share of the last 14 days with positive net intake
     rep["backlog_rate_14d"] = (rep["net_intake"] > 0).astype(float).rolling("14D").mean() * 100
     rep["cum_net_intake"] = rep["net_intake"].cumsum()
 
-    # Discharge Offset Ratio = gaye / aaye  (1 se zyada = load kam ho raha hai)
+    # Discharge Offset Ratio = discharges / transfers (above 1 = load is easing)
     rep["discharge_offset_ratio"] = rep["discharged"] / rep["transferred"].replace(0, np.nan)
 
-    # Stress day = 7 din ka average net intake positive (load badh raha hai)
+    # Stress day = 7-day average net intake is positive (load is building)
     rep["stress_day"] = rep["net_intake_7d_avg"] > 0
     return rep
 
 
 def find_strain_windows(rep, min_days=7):
-    """Lagatar stress wale periods dhundho (kam se kam min_days lambe)."""
+    """Find runs of consecutive stress days lasting at least min_days."""
     s = rep["stress_day"]
-    group = (s != s.shift()).cumsum()          # har badlav par naya group
+    group = (s != s.shift()).cumsum()
     windows = []
     for _, part in rep[s].groupby(group[s]):
         days = (part.index[-1] - part.index[0]).days + 1
@@ -96,7 +95,7 @@ def find_strain_windows(rep, min_days=7):
 
 
 def kpi_summary(rep):
-    """Chune gaye time period ke 5 main KPI."""
+    """The five main KPIs for the selected period."""
     return {
         "Total Children Under Care": rep["total_load"].iloc[-1],
         "Net Intake Pressure": rep["net_intake"].mean(),
@@ -106,19 +105,17 @@ def kpi_summary(rep):
     }
 
 
-# Is file ko seedha chalane par summary print hogi:  python metrics.py
+# Run directly for a quick summary:  python3 metrics.py
 if __name__ == "__main__":
     df = load_and_clean("HHS_Unaccompanied_Alien_Children_Program.csv")
     rep = add_metrics(df)
-    print("Report wale din:", df["is_reported"].sum(), "| Missing din:", (~df["is_reported"]).sum())
-    print("Transfer > custody flags:", df["flag_transfer_gt_custody"].sum())
-    print("Discharge > HHS flags:", df["flag_discharge_gt_hhs"].sum())
-    print("\nKPI (poora data):")
+    print("Reported days:", df["is_reported"].sum(), "| Missing days:", (~df["is_reported"]).sum())
+    print("Transfers > CBP custody flags:", df["flag_transfer_gt_custody"].sum())
+    print("Discharges > HHS care flags:", df["flag_discharge_gt_hhs"].sum())
+    print("\nKPIs (full period):")
     for k, v in kpi_summary(rep).items():
         print(f"  {k}: {v:,.2f}")
-    print("\nSaal ke hisaab se average total load:")
+    print("\nAverage total load by year:")
     print(rep["total_load"].groupby(rep.index.year).mean().round(0))
-    print("\nStrain windows (7+ din):")
+    print("\nStrain windows (7+ days):")
     print(find_strain_windows(rep))
-    rep.to_csv("uac_clean_with_metrics.csv")
-    print("\nSaved: uac_clean_with_metrics.csv")

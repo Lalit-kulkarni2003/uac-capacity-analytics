@@ -1,16 +1,17 @@
 """
-app.py - Streamlit dashboard
-Chalane ke liye:  streamlit run app.py
+UAC Care System Load Dashboard
+Run locally with:  streamlit run app.py
 """
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from metrics import load_and_clean, add_metrics, find_strain_windows, kpi_summary
+
+from metrics import add_metrics, find_strain_windows, kpi_summary, load_and_clean
 
 st.set_page_config(page_title="UAC Care Load Dashboard", layout="wide")
 
 
-@st.cache_data  # data ek baar load hoga, baar-baar nahi
+@st.cache_data
 def get_data():
     df = load_and_clean("HHS_Unaccompanied_Alien_Children_Program.csv")
     return df, add_metrics(df)
@@ -18,23 +19,27 @@ def get_data():
 
 df, rep = get_data()
 
-# ---------------- Sidebar: user ke controls ----------------
+# ---------------- Sidebar controls ----------------
 st.sidebar.header("Filters")
 min_d, max_d = rep.index.min().date(), rep.index.max().date()
-date_range = st.sidebar.date_input("Date range", (min_d, max_d), min_value=min_d, max_value=max_d)
-granularity = st.sidebar.radio("Time view", ["Daily", "Weekly", "Monthly"])
+date_range = st.sidebar.date_input(
+    "Date range", (min_d, max_d), min_value=min_d, max_value=max_d
+)
+granularity = st.sidebar.radio("Time granularity", ["Daily", "Weekly", "Monthly"])
+st.sidebar.caption("Weekly and monthly views show the average per day.")
 
 METRICS = {
-    "Total load": "total_load",
+    "Total system load": "total_load",
     "CBP custody": "cbp_custody",
     "HHS care": "hhs_care",
-    "Transferred to HHS": "transferred",
-    "Discharged from HHS": "discharged",
+    "Transfers into HHS": "transferred",
+    "Discharges from HHS": "discharged",
     "Net intake": "net_intake",
 }
-chosen = st.sidebar.multiselect("Metrics to show", list(METRICS), default=["Total load"])
+chosen = st.sidebar.multiselect(
+    "Metrics to display", list(METRICS), default=["Total system load"]
+)
 
-# Date filter lagao
 if isinstance(date_range, tuple) and len(date_range) == 2:
     start, end = pd.Timestamp(date_range[0]), pd.Timestamp(date_range[1])
 else:
@@ -42,12 +47,12 @@ else:
 data = rep.loc[start:end]
 
 if data.empty:
-    st.warning("Is date range mein koi report nahi hai. Doosri dates chuno.")
+    st.warning("No reports exist in the selected date range. Please choose different dates.")
     st.stop()
 
 
 def resample(frame):
-    """Weekly/Monthly view mein har period ka daily average."""
+    """Weekly / monthly view uses the average per day in each period."""
     if granularity == "Weekly":
         return frame.resample("W").mean(numeric_only=True)
     if granularity == "Monthly":
@@ -55,66 +60,122 @@ def resample(frame):
     return frame
 
 
-# ---------------- Title + KPI cards ----------------
-st.title("System Capacity & Care Load – Unaccompanied Children")
-st.caption(f"{start.date()} se {end.date()} tak  |  {len(data)} report wale din")
+# ---------------- Title and KPI cards ----------------
+st.title("System Capacity & Care Load Analytics for Unaccompanied Children")
+st.caption(
+    f"Reporting period: {start.date()} to {end.date()}  |  {len(data)} reported days  |  "
+    "Source: HHS Unaccompanied Alien Children Program daily data"
+)
 
 k = kpi_summary(data)
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Total children under care", f"{k['Total Children Under Care']:,.0f}",
-          help="Last report par CBP + HHS")
-c2.metric("Net intake pressure", f"{k['Net Intake Pressure']:+.1f}/day",
-          help="Average (transferred − discharged). Positive = load badh raha hai")
-c3.metric("Volatility index", f"{k['Care Load Volatility Index']:.2f}%",
-          help="Daily growth rate ka standard deviation")
-c4.metric("Backlog rate", f"{k['Backlog Accumulation Rate']:.0f}% of days",
-          help="Kitne % din net intake positive tha")
-c5.metric("Discharge offset ratio", f"{k['Discharge Offset Ratio']:.2f}",
-          help="Discharged ÷ transferred. 1 se zyada = load kam ho raha hai")
+row1 = st.columns(3)
+row2 = st.columns(3)
+row1[0].metric(
+    "Total Children Under Care",
+    f"{k['Total Children Under Care']:,.0f}",
+    help="CBP custody + HHS care on the last reported day in the selected range.",
+)
+row1[1].metric(
+    "Net Intake Pressure",
+    f"{k['Net Intake Pressure']:+.1f} per day",
+    help="Average of (transfers into HHS - discharges from HHS). "
+    "Positive means load is building; negative means load is easing.",
+)
+row1[2].metric(
+    "Care Load Volatility Index",
+    f"{k['Care Load Volatility Index']:.2f}%",
+    help="Standard deviation of the day-over-day % change in total load. "
+    "Higher values mean a less stable system.",
+)
+row2[0].metric(
+    "Backlog Accumulation Rate",
+    f"{k['Backlog Accumulation Rate']:.0f}% of days",
+    help="Share of reported days on which net intake was positive.",
+)
+row2[1].metric(
+    "Discharge Offset Ratio",
+    f"{k['Discharge Offset Ratio']:.2f}",
+    help="Discharges divided by transfers into HHS. "
+    "Above 1.0 means discharges are outpacing new transfers.",
+)
 
-# ---------------- Tabs: 3 core modules ----------------
+# ---------------- Tabs ----------------
 tab1, tab2, tab3, tab4 = st.tabs(
-    ["System load overview", "CBP vs HHS", "Net intake & backlog", "Data quality"]
+    ["System Load Overview", "CBP vs HHS Comparison", "Net Intake & Backlog", "Data Quality"]
 )
 view = resample(data)
 
 with tab1:
     if chosen:
         cols = [METRICS[m] for m in chosen]
-        long = view[cols].rename(columns={v: k for k, v in METRICS.items()})
-        fig = px.line(long, labels={"value": "Children", "date": "", "variable": ""})
+        names = {METRICS[m]: m for m in chosen}
+        long = view[cols].rename(columns=names).rename_axis("date").reset_index()
+        fig = px.line(
+            long, x="date", y=list(names.values()),
+            title=f"Selected metrics ({granularity.lower()} view)",
+            labels={"value": "Children", "date": "Date", "variable": "Metric"},
+        )
         st.plotly_chart(fig, width="stretch")
     else:
-        st.info("Sidebar se kam se kam ek metric chuno.")
+        st.info("Select at least one metric in the sidebar.")
+
     yearly = data["total_load"].groupby(data.index.year).mean().round(0)
-    st.subheader("Saal ke hisaab se average total load")
-    st.bar_chart(yearly)
+    fig = px.bar(
+        x=yearly.index.astype(str), y=yearly.values,
+        title="Average total system load by year",
+        labels={"x": "Year", "y": "Average children under care"},
+    )
+    st.plotly_chart(fig, width="stretch")
 
 with tab2:
-    fig = px.area(view[["cbp_custody", "hhs_care"]].rename(
-        columns={"cbp_custody": "CBP custody", "hhs_care": "HHS care"}),
-        labels={"value": "Children", "date": "", "variable": ""})
+    comp = view[["cbp_custody", "hhs_care"]].rename(
+        columns={"cbp_custody": "CBP custody", "hhs_care": "HHS care"}
+    ).rename_axis("date").reset_index()
+    fig = px.area(
+        comp, x="date", y=["CBP custody", "HHS care"],
+        title="Children in CBP custody vs HHS care",
+        labels={"value": "Children", "date": "Date", "variable": "System"},
+    )
     st.plotly_chart(fig, width="stretch")
     share = (data["cbp_custody"] / data["total_load"] * 100).mean()
-    st.write(f"Is period mein total load ka average **{share:.1f}%** CBP custody mein tha.")
+    st.write(f"On average, **{share:.1f}%** of the total load was in CBP custody during this period.")
 
 with tab3:
-    ni = view[["net_intake"]].copy()
-    ni["status"] = ni["net_intake"].apply(lambda v: "Strain (load up)" if v > 0 else "Relief (load down)")
-    fig = px.bar(ni, x=ni.index, y="net_intake", color="status",
-                 color_discrete_map={"Strain (load up)": "#c0392b", "Relief (load down)": "#27ae60"},
-                 labels={"net_intake": "Net intake", "x": ""})
+    ni = view[["net_intake"]].rename_axis("date").reset_index()
+    ni["Status"] = ni["net_intake"].apply(
+        lambda v: "Strain (load increasing)" if v > 0 else "Relief (load decreasing)"
+    )
+    fig = px.bar(
+        ni, x="date", y="net_intake", color="Status",
+        color_discrete_map={
+            "Strain (load increasing)": "#c0392b",
+            "Relief (load decreasing)": "#27ae60",
+        },
+        title="Net intake (transfers into HHS minus discharges)",
+        labels={"net_intake": "Net intake (children)", "date": "Date"},
+    )
     st.plotly_chart(fig, width="stretch")
 
-    st.subheader("Cumulative net intake (backlog)")
-    st.line_chart(data["net_intake"].cumsum())
+    cum = data[["cum_net_intake"]].rename_axis("date").reset_index()
+    fig = px.line(
+        cum, x="date", y="cum_net_intake",
+        title="Cumulative net intake (backlog build-up)",
+        labels={"cum_net_intake": "Cumulative net intake (children)", "date": "Date"},
+    )
+    st.plotly_chart(fig, width="stretch")
 
-    st.subheader("Prolonged strain windows (7+ din)")
+    st.subheader("Prolonged strain windows")
+    st.caption("A strain window is a run of 7 or more consecutive days in which "
+               "the 7-day average net intake is positive.")
     windows = find_strain_windows(data)
     if windows.empty:
-        st.write("Is period mein koi lamba strain window nahi mila.")
+        st.write("No prolonged strain windows were found in this period.")
     else:
-        st.dataframe(windows, width="stretch")
+        windows = windows.rename(columns={
+            "start": "Start date", "end": "End date", "days": "Duration (days)",
+            "avg_net_intake": "Avg net intake per day", "peak_load": "Peak total load",
+        })
+        st.dataframe(windows, width="stretch", hide_index=True)
 
 with tab4:
     full = df.loc[start:end]
@@ -122,7 +183,16 @@ with tab4:
     a.metric("Missing report days", int((~full["is_reported"]).sum()))
     b.metric("Transfers > CBP custody", int(full["flag_transfer_gt_custody"].sum()))
     c.metric("Discharges > HHS care", int(full["flag_discharge_gt_hhs"].sum()))
-    st.write("Transfer ek din ka flow hai aur custody ek samay ki ginti, isliye "
-             "transfer > custody hamesha galti nahi hoti. In rows ko hataya nahi gaya, sirf flag kiya gaya hai.")
-    st.dataframe(full[full["flag_transfer_gt_custody"]][["cbp_custody", "transferred"]],
-                 width="stretch")
+    st.write(
+        "Transfers are a daily flow, while CBP custody is a point-in-time count. "
+        "A day with transfers greater than custody is therefore not necessarily an error "
+        "(children can arrive and be transferred on the same day). "
+        "These rows were flagged for transparency and were not removed. "
+        "Days with no report are left blank rather than filled with zero."
+    )
+    flagged = full[full["flag_transfer_gt_custody"]][["cbp_custody", "transferred"]].copy()
+    flagged.index = flagged.index.strftime("%Y-%m-%d")
+    flagged = flagged.rename_axis("Date").rename(columns={
+        "cbp_custody": "In CBP custody", "transferred": "Transferred out of CBP",
+    })
+    st.dataframe(flagged, width="stretch")
