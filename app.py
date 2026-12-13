@@ -146,6 +146,8 @@ with tab1:
         title="Average total system load by year",
         labels={"x": "Year", "y": "Average children under care"},
     )
+    fig.update_xaxes(type="category")  # show only whole years (2023, 2024, 2025)
+    fig.update_yaxes(tickformat=",")
     st.plotly_chart(fig, width="stretch")
 
 with tab2:
