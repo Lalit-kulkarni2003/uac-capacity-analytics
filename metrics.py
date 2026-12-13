@@ -94,6 +94,31 @@ def find_strain_windows(rep, min_days=7):
     return pd.DataFrame(windows)
 
 
+def find_high_load_periods(rep, quantile=0.75, min_days=14):
+    """Find sustained high-load periods.
+
+    A day is a high-load day when the 7-day average total load is at or above the
+    chosen percentile (default 75th) of all reported days. A sustained high-load
+    period is a run of high-load days lasting at least min_days.
+    Returns (periods table, threshold used).
+    """
+    threshold = rep["total_load"].quantile(quantile)
+    s = rep["load_7d_avg"] >= threshold
+    group = (s != s.shift()).cumsum()
+    rows = []
+    for _, part in rep[s].groupby(group[s]):
+        days = (part.index[-1] - part.index[0]).days + 1
+        if days >= min_days:
+            rows.append({
+                "start": part.index[0].date(),
+                "end": part.index[-1].date(),
+                "days": days,
+                "avg_load": int(round(part["total_load"].mean())),
+                "peak_load": int(part["total_load"].max()),
+            })
+    return pd.DataFrame(rows), threshold
+
+
 def kpi_summary(rep):
     """The five main KPIs for the selected period."""
     return {
@@ -119,3 +144,6 @@ if __name__ == "__main__":
     print(rep["total_load"].groupby(rep.index.year).mean().round(0))
     print("\nStrain windows (7+ days):")
     print(find_strain_windows(rep))
+    hl, thr = find_high_load_periods(rep)
+    print(f"\nSustained high-load periods (14+ days, 7-day avg load >= {thr:,.0f}):")
+    print(hl)

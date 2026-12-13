@@ -6,7 +6,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from metrics import add_metrics, find_strain_windows, kpi_summary, load_and_clean
+from metrics import (add_metrics, find_high_load_periods, find_strain_windows,
+                     kpi_summary, load_and_clean)
 
 st.set_page_config(page_title="UAC Care Load Dashboard", layout="wide")
 
@@ -35,6 +36,11 @@ METRICS = {
     "Transfers into HHS": "transferred",
     "Discharges from HHS": "discharged",
     "Net intake": "net_intake",
+    "Total load (7-day average)": "load_7d_avg",
+    "Total load (14-day average)": "load_14d_avg",
+    "Net intake (7-day average)": "net_intake_7d_avg",
+    "Net intake (14-day average)": "net_intake_14d_avg",
+    "Volatility (14-day, % change)": "volatility_14d",
 }
 chosen = st.sidebar.multiselect(
     "Metrics to display", list(METRICS), default=["Total system load"]
@@ -118,6 +124,21 @@ with tab1:
         st.plotly_chart(fig, width="stretch")
     else:
         st.info("Select at least one metric in the sidebar.")
+
+    st.subheader("Sustained high-load periods")
+    periods, thr = find_high_load_periods(rep)
+    periods = periods[(pd.to_datetime(periods["end"]) >= start) & (pd.to_datetime(periods["start"]) <= end)] \
+        if not periods.empty else periods
+    st.caption(f"A sustained high-load period is a run of 14 or more days in which the 7-day average "
+               f"total load is at or above {thr:,.0f} children (the 75th percentile of all reported days).")
+    if periods.empty:
+        st.write("No sustained high-load periods were found in the selected range.")
+    else:
+        periods = periods.rename(columns={
+            "start": "Start date", "end": "End date", "days": "Duration (days)",
+            "avg_load": "Average total load", "peak_load": "Peak total load",
+        })
+        st.dataframe(periods, width="stretch", hide_index=True)
 
     yearly = data["total_load"].groupby(data.index.year).mean().round(0)
     fig = px.bar(
